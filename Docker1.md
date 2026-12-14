@@ -511,12 +511,12 @@ exit
 **Desde Portainer:** *Containers* → `nginx_dragos` → *Quick actions* → **>_ Console** → *Command* `/bin/bash`, *User* `root` → **Connect**.
 
 <a id="foto-4-docker3"></a>
-![Foto 4 Parte 3 - configuración de la consola en Portainer](img/foto5docker3.png)
+![Foto 4 Parte 3 - configuración de la consola en Portainer](img/foto5docker5.png)
 
 Se abre una terminal web dentro del contenedor ("Exec into container as root using command bash"), que hace exactamente lo mismo que `docker exec -it`. Con `ls /usr/share/nginx/html` se ven los dos ficheros que sirve Nginx: **`index.html`** (la página "Welcome to nginx!") y **`50x.html`** (página de error para fallos del servidor 500–504). El prompt vuelve a ser `root@110d41d2beb7`.
 
 <a id="foto-5-docker3"></a>
-![Foto 5 Parte 3 - consola del contenedor en Portainer](img/foto4docker3.png)
+![Foto 5 Parte 3 - consola del contenedor en Portainer](img/foto4docker4.png)
 
 #### 3.2 Renombrar el contenedor
 
