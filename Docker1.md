@@ -190,7 +190,7 @@ Muestra información **global del demonio Docker** (no de un contenedor concreto
 Es el primer comando para comprobar que el demonio funciona y ver cómo está configurado.
 
 <a id="foto-1"></a>
-![Foto 1 - docker info](img/foto1.png)
+![Foto 1 - docker info](img/foto1docker1.png)
 
 #### 2. `docker version`
 
@@ -205,7 +205,7 @@ En el bloque del servidor aparecen también los componentes que ejecutan los con
 Sirve para verificar la instalación y la compatibilidad entre cliente y demonio.
 
 <a id="foto-2"></a>
-![Foto 2 - docker version](img/foto2.png)
+![Foto 2 - docker version](img/foto2docker1.png)
 
 #### 3. `docker run debian /bin/echo "Hola Mundo"`
 
@@ -249,7 +249,7 @@ Para borrarla hay que eliminar antes el contenedor (`docker rm 5c2f3589e35e`) o 
 En la captura, `docker ps` muestra el contenedor de Nginx en ejecución: ID `110d41d2beb7`, imagen `nginx`, comando `"/docker-entrypoint.…"`, estado **Up 3 minutes**, puertos `0.0.0.0:83->80/tcp, [::]:83->80/tcp` y nombre aleatorio `eager_wiles`. Los contenedores detenidos (como el de `hello-world`) no aparecen; para verlos hay que usar `-a`.
 
 <a id="foto-3"></a>
-![Foto 3 - docker ps](img/foto3.png)
+![Foto 3 - docker ps](img/foto3docker1.png)
 
 ---
 
