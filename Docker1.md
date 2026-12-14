@@ -12,6 +12,8 @@
 - [Entorno de trabajo](#entorno-de-trabajo)
 - [Instalación de Docker](#instalación-de-docker)
 - [Parte práctica 1 – Comandos básicos](#parte-práctica-1--comandos-básicos)
+- [Parte práctica 2 – Nginx y publicación de puertos](#parte-práctica-2--nginx-y-publicación-de-puertos)
+- [Parte práctica 3 – Comandos vs Portainer](#parte-práctica-3--comandos-vs-portainer)
 - [Webgrafía](#webgrafía)
 
 ---
@@ -187,8 +189,8 @@ Muestra información **global del demonio Docker** (no de un contenedor concreto
 
 Es el primer comando para comprobar que el demonio funciona y ver cómo está configurado.
 
-<a id="foto1docker1"></a>
-![Foto 1 - docker info](img/foto1docker1.png)
+<a id="foto-1"></a>
+![Foto 1 - docker info](img/foto1.png)
 
 #### 2. `docker version`
 
@@ -202,8 +204,8 @@ En el bloque del servidor aparecen también los componentes que ejecutan los con
 
 Sirve para verificar la instalación y la compatibilidad entre cliente y demonio.
 
-<a id="foto2docker1"></a>
-![Foto 2 - docker version](img/foto2docker1.png)
+<a id="foto-2"></a>
+![Foto 2 - docker version](img/foto2.png)
 
 #### 3. `docker run debian /bin/echo "Hola Mundo"`
 
@@ -246,8 +248,322 @@ Para borrarla hay que eliminar antes el contenedor (`docker rm 5c2f3589e35e`) o 
 
 En la captura, `docker ps` muestra el contenedor de Nginx en ejecución: ID `110d41d2beb7`, imagen `nginx`, comando `"/docker-entrypoint.…"`, estado **Up 3 minutes**, puertos `0.0.0.0:83->80/tcp, [::]:83->80/tcp` y nombre aleatorio `eager_wiles`. Los contenedores detenidos (como el de `hello-world`) no aparecen; para verlos hay que usar `-a`.
 
-<a id="foto3docker1"></a>
-![Foto 3 - docker ps](img/foto3docker1.png)
+<a id="foto-3"></a>
+![Foto 3 - docker ps](img/foto3.png)
+
+---
+
+## Parte práctica 2 – Nginx y publicación de puertos
+
+```bash
+docker run -d -p 83:80 nginx
+```
+
+### Acceso desde el PC: túnel SSH
+
+La VM tiene dos adaptadores: `enp0s3` (NAT de VirtualBox, `10.0.2.15`) y `enp0s8` (red interna del laboratorio, `192.168.6.123`). El PC físico no está en ninguna de esas redes; solo llega a la VM por SSH a través del reenvío de puertos de la NAT (`127.0.0.1:2222 → 22`). Por eso, al abrir `http://192.168.6.123:83` en el navegador, la página no cargaba.
+
+La solución es un **túnel SSH local**, que lleva un puerto del PC hasta un puerto de la VM a través de la conexión SSH:
+
+```powershell
+ssh -p 2222 -L 8083:localhost:83 -L 9443:localhost:9443 dragos@127.0.0.1
+```
+
+Recorrido completo de una petición:
+
+```text
+Navegador PC → localhost:8083 ──túnel SSH──▶ VM localhost:83 ──NAT de Docker──▶ contenedor 172.17.0.2:80
+```
+
+### 1. ¿Qué es la exposición de puertos?
+
+Los contenedores están en una red interna y aislada de Docker (la red **bridge**, interfaz `docker0`, `172.17.0.0/16`), por lo que sus servicios no son accesibles desde fuera del host. **Publicar un puerto** consiste en **mapear un puerto del host a un puerto del contenedor**, de forma que el tráfico que llega al host por ese puerto se redirige al servicio del contenedor. Docker lo implementa con reglas de NAT (DNAT) en el cortafuegos del host (en mi equipo, *Firewall Backend: iptables*) y con el proceso `docker-proxy` para las conexiones locales.
+
+- `EXPOSE` (en el Dockerfile): solo documenta en qué puerto escucha la aplicación; no publica nada.
+- `-p host:contenedor`: publica el puerto de forma explícita.
+- `-P`: publica todos los puertos declarados con `EXPOSE` en puertos aleatorios del host.
+
+### 2. ¿Qué puerto corresponde a tu equipo (físico) y cuál al contenedor?
+
+El formato es `-p puerto_host:puerto_contenedor`:
+
+- **83** → puerto del **equipo** que ejecuta Docker (la VM `dragos-docker`).
+- **80** → puerto del **contenedor**, donde escucha Nginx.
+
+En mi laboratorio el PC físico no llega directamente a la VM, así que se añade un tercer puerto: el **8083 del PC**, que el túnel SSH lleva al 83 de la VM.
+
+### 3. ¿Qué ejecuta este comando?
+
+- Si `nginx:latest` no está en local, la **descarga** de Docker Hub.
+- **Crea y arranca** un contenedor de Nginx.
+- `-d` (*detached*): lo ejecuta en segundo plano y devuelve el ID largo del contenedor (`110d41d2beb7…`).
+- `-p 83:80`: publica el puerto 80 del contenedor en el 83 del host, en todas las interfaces (`0.0.0.0` y `[::]`).
+- Como no se usa `--name`, Docker le asigna un nombre aleatorio: **`eager_wiles`**.
+
+El proceso principal es el servidor Nginx en primer plano, por eso el contenedor se queda en marcha (a diferencia del ejemplo de debian con `echo`, que termina al momento).
+
+### 4. Verifica en el navegador el servidor web del contenedor. ¿Qué puerto utilizas?
+
+Desde el navegador del PC se accede a **http://localhost:8083** (puerto del túnel), que llega al **puerto 83** publicado por Docker en la VM. Aparece la página **"Welcome to nginx!"**. Nunca se usa el 80, porque ese puerto solo existe dentro del contenedor.
+
+En la misma captura, el `ip a` de la VM muestra dos cambios respecto a antes de arrancar el contenedor:
+
+- `docker0` pasa a estado **UP** (antes estaba *DOWN* porque no tenía ningún contenedor conectado).
+- Aparece una nueva interfaz **`vethcb7c23d@if2`** con `master docker0`: es el extremo en el host del **par veth** que conecta el contenedor con el puente `docker0`. El otro extremo es la `eth0` del contenedor.
+
+<a id="foto-1-docker2"></a>
+![Foto 1 Parte 2 - Welcome to nginx y ip a](img/foto1docker2.png)
+
+### Ejecución de comandos
+
+#### 1. `docker logs id`
+
+Muestra la **salida estándar y de error** del proceso principal. La imagen oficial de Nginx redirige `access.log` a stdout y `error.log` a stderr, así que aparece una línea por cada petición HTTP: IP del cliente, fecha, petición, código de respuesta, tamaño y navegador (`Chrome/158.0.0.0` en Windows).
+
+Dos detalles que se ven en mis logs:
+
+- La IP del cliente es **`172.17.0.1`**, el gateway de `docker0`, y no la del PC: las peticiones entran por el túnel SSH a `localhost` de la VM y Docker las reenvía al contenedor desde el host.
+- Hay muchas peticiones a `/hybridaction/zybTrackerStatisticsAction` con respuesta **404**. No las genera Nginx ni Docker, sino una **extensión del navegador** del PC del aula que inyecta un script de seguimiento. Nginx no tiene ese fichero, por eso registra el error `open() … failed (2: No such file or directory)`.
+
+#### 2. `docker inspect id`
+
+Devuelve el JSON completo del contenedor. Filtrando la parte de red:
+
+```bash
+docker inspect 110d41d2beb7 | grep -A5 -E '"Ports"|"IPAddress"'
+```
+
+| Campo | Valor | Significado |
+|---|---|---|
+| `Ports` | `"80/tcp"` → `HostIp "0.0.0.0"`, `HostPort "83"` | El 80 del contenedor está publicado en el 83 de todas las interfaces del host |
+| `IPAddress` | `172.17.0.2` | IP del contenedor en la red bridge |
+| `IPPrefixLen` | `16` | Máscara /16 (red `172.17.0.0/16`) |
+| `MacAddress` | `fe:17:69:fc:4d:b5` | MAC de la `eth0` del contenedor |
+
+#### 3. `docker ps`
+
+Muestra el contenedor en marcha: ID `110d41d2beb7`, imagen `nginx`, comando `"/docker-entrypoint.…"`, creado hace 56 minutos, **Up 45 minutes**, puertos `0.0.0.0:83->80/tcp, [::]:83->80/tcp` y nombre `eager_wiles`.
+
+#### 4. `docker stop id`
+
+Detiene el contenedor de forma ordenada: envía la señal de parada al proceso principal (la imagen de Nginx define `STOPSIGNAL SIGQUIT`, que hace un apagado limpio) y, si no terminara en 10 segundos, enviaría `SIGKILL`. El comando devuelve el ID del contenedor.
+
+Al refrescar el navegador aparece **"No se puede acceder a este sitio web – ERR_CONNECTION_RESET"**: el túnel SSH sigue abierto, pero en el puerto 83 de la VM ya no hay nada escuchando, así que la conexión se corta. El contenedor **no se borra**: queda detenido con su configuración y datos.
+
+<a id="foto-2-docker2"></a>
+![Foto 2 Parte 2 - logs, inspect, ps, stop y navegador sin respuesta](img/foto2docker2.png)
+
+#### 5. `docker ps -l` (una vez detenido el contenedor). ¿Qué muestra diferente?
+
+`docker ps -l` muestra el **último contenedor creado**, no el último detenido. En mi caso aparece:
+
+```text
+CONTAINER ID   IMAGE    COMMAND   CREATED          STATUS                      PORTS   NAMES
+b717cb43b5eb   debian   "bash"    43 minutes ago   Exited (0) 43 minutes ago           condescending_kirch
+```
+
+Es un contenedor de debian que se creó *después* del de Nginx (hace 43 minutos frente a 56). Lo que muestra diferente respecto a `docker ps`:
+
+- `docker ps` solo lista contenedores **en marcha**; `-l` muestra el último creado **aunque esté parado**.
+- El STATUS es **`Exited (0) …`** en lugar de `Up …` (el 0 indica que terminó correctamente).
+- La columna **PORTS está vacía**: la publicación de puertos solo existe mientras el contenedor está en ejecución.
+
+Para ver el contenedor de Nginx detenido habría que usar `docker ps -a`, donde aparecería como `Exited (0)` y sin puertos.
+
+#### 6. `docker start id`
+
+Arranca de nuevo **el mismo contenedor** (mismo ID, mismo nombre, misma configuración de puertos y misma capa de escritura). Es la diferencia con `docker run`, que siempre crea un contenedor nuevo. Al refrescar el navegador vuelve a aparecer **"Welcome to nginx!"**.
+
+#### 7. `docker logs id`
+
+Ahora los logs contienen **todo el historial** del contenedor. Después de las peticiones anteriores aparece la secuencia de la parada:
+
+```text
+[notice] 1#1: signal 3 (SIGQUIT) received, shutting down
+[notice] 22#22: gracefully shutting down
+[notice] 22#22: exiting
+[notice] 22#22: exit
+[notice] 1#1: signal 17 (SIGCHLD) received from 22
+[notice] 1#1: worker process 22 exited with code 0
+[notice] 1#1: exit
+```
+
+- El proceso maestro (PID 1) recibe **SIGQUIT** (señal 3), la que envía `docker stop`.
+- El *worker* (PID 22) termina de forma ordenada (*gracefully*) con código 0.
+- El maestro recibe **SIGCHLD** (aviso de que su hijo ha terminado) y sale.
+
+Y a continuación, el **nuevo arranque**: el script `/docker-entrypoint.sh` vuelve a ejecutar sus scripts de configuración (`10-listen-on-ipv6-by-default.sh`, `15-local-resolvers.envsh`, `20-envsubst-on-templates.sh`…).
+
+Los logs no se pierden al parar el contenedor porque Docker los guarda en el host (`/var/lib/docker/containers/<ID>/<ID>-json.log`, driver `json-file`). Solo se borran al eliminar el contenedor con `docker rm`.
+
+<a id="foto-3-docker2"></a>
+![Foto 3 Parte 2 - start, logs de la parada y el rearranque y ps -l](img/foto3docker2.png)
+
+---
+
+## Parte práctica 3 – Comandos vs Portainer
+
+### Instalación de Portainer
+
+```bash
+docker volume create portainer_data
+docker run -d -p 8000:8000 -p 9443:9443 --name portainer --restart=always \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v portainer_data:/data portainer/portainer-ce:latest
+```
+
+En el primer intento, el volumen se creó correctamente (el comando devolvió `portainer_data`), pero la descarga de la imagen falló:
+
+```text
+docker: Error response from daemon: failed to resolve reference "docker.io/portainer/portainer-ce:latest": failed to authorize: failed to fetch anonymous token: ... net/http: TLS handshake timeout
+```
+
+Antes de descargar una imagen, Docker pide un *token* anónimo a `auth.docker.io`. La conexión TLS con ese servidor tardó demasiado (problema puntual de la red), así que el `pull` se canceló y no se creó el contenedor; por eso `docker ps` solo mostraba el de Nginx. Se solucionó repitiendo la descarga con `docker pull portainer/portainer-ce:latest` y volviendo a lanzar el `docker run`.
+
+<a id="foto-1-docker3"></a>
+![Foto 1 Parte 3 - creación del volumen y error de descarga](img/foto1docker3.png)
+
+### 1. ¿Qué hace el comando `docker volume create portainer_data`?
+
+Crea un **volumen con nombre** llamado `portainer_data`, gestionado por Docker con el driver `local`. Físicamente se guarda en el host, en `/var/lib/docker/volumes/portainer_data/_data`.
+
+Un volumen sirve para que los datos **persistan independientemente del contenedor**. Portainer guarda en `/data` su base de datos (usuario `admin`, contraseña, entornos y configuración). Al montar ahí el volumen (`-v portainer_data:/data`), se puede borrar, recrear o actualizar el contenedor de Portainer sin perder esa información. A diferencia de un *bind mount* (una carpeta concreta del host, como el socket `/var/run/docker.sock`), el volumen lo gestiona Docker y no depende de la estructura de directorios del equipo.
+
+#### `docker inspect portainer_data`
+
+`docker inspect` es el comando **genérico**: busca un objeto con ese nombre entre contenedores, imágenes, redes y volúmenes. Como no hay ningún contenedor ni imagen llamado `portainer_data`, encuentra el volumen y muestra su JSON:
+
+| Campo | Valor | Significado |
+|---|---|---|
+| `CreatedAt` | fecha de creación | Cuándo se creó el volumen |
+| `Driver` | `local` | Se almacena en el disco del propio host |
+| `Labels` | `null` | Etiquetas (no se ha puesto ninguna) |
+| `Mountpoint` | `/var/lib/docker/volumes/portainer_data/_data` | Carpeta real del host donde están los datos |
+| `Name` | `portainer_data` | Nombre del volumen |
+| `Options` | `null` | Opciones del driver |
+| `Scope` | `local` | Solo existe en este host (no en un clúster) |
+
+#### `docker volume inspect portainer_data`
+
+Es el comando **específico de volúmenes** y muestra exactamente la misma información. La diferencia es que solo busca entre volúmenes: el genérico podría devolver otro objeto si existiera, por ejemplo, un contenedor con el mismo nombre (se evitaría con `docker inspect --type volume portainer_data`). Por eso, para volúmenes es más correcto usar `docker volume inspect`.
+
+### 2. ¿Cuál es el puerto del equipo físico y cuál del contenedor?
+
+```bash
+docker run -d -p 8000:8000 -p 9443:9443 --name portainer --restart=always -v /var/run/docker.sock:/var/run/docker.sock -v portainer_data:/data portainer/portainer-ce:latest
+```
+
+| Opción | Equipo (host) | Contenedor | Uso |
+|---|---|---|---|
+| `-p 8000:8000` | 8000 | 8000 | Túnel TCP para los *Edge Agents* (gestionar equipos remotos); opcional |
+| `-p 9443:9443` | 9443 | 9443 | **Interfaz web por HTTPS** con certificado autofirmado |
+
+En ambos casos el número de la izquierda es el del host y el de la derecha el del contenedor; aquí coinciden. En `docker ps` aparece además **`9000/tcp`** sin flecha: es el antiguo puerto HTTP de Portainer, declarado con `EXPOSE` en la imagen pero **no publicado**, porque no se ha incluido en `-p`. Es justo la diferencia entre `EXPOSE` y `-p` vista en la Parte 2.
+
+El resto de opciones:
+
+- `--name portainer`: nombre fijo del contenedor.
+- `--restart=always`: Docker lo vuelve a arrancar siempre, también al reiniciar la VM.
+- `-v /var/run/docker.sock:/var/run/docker.sock`: monta el socket del demonio Docker dentro del contenedor, para que Portainer pueda gestionar los contenedores del host. En la práctica le da control total sobre Docker, así que hay que proteger bien el acceso.
+- `-v portainer_data:/data`: el volumen persistente.
+
+Desde el PC se accede por el túnel SSH a **https://localhost:9443**. El navegador avisa de "No es seguro" porque el certificado es autofirmado. Tras crear el usuario `admin`, la pantalla **Home** muestra el entorno **local**:
+
+- Estado **Up**, tipo **Standalone**, versión de Docker **29.10.2**.
+- Conexión por **`unix:///var/run/docker.sock`**, es decir, el socket montado con `-v`.
+- **2/6 contenedores** en marcha (portainer y nginx), **1 CPU** y **2.1 GB** de memoria, los mismos datos que daba `docker info`.
+
+En el terminal de la misma captura están también los comandos del apartado 3 y un `docker restart portainer`, necesario porque Portainer solo da **5 minutos** para crear el usuario administrador tras arrancar; si pasan, bloquea la instalación por seguridad.
+
+<a id="foto-2-docker3"></a>
+![Foto 2 Parte 3 - Portainer Home y comandos rename, stop y start](img/foto2docker3.png)
+
+### 3. Operaciones con el contenedor de Nginx
+
+En **local → Containers**, Portainer muestra la misma información que `docker ps -a`, pero en forma de tabla:
+
+- `nginx_dragos` (ya renombrado) y `portainer` en estado **running**; los de debian y hello-world en **exited – code 0**.
+- La IP de cada contenedor en la red bridge: **172.17.0.2** para nginx_dragos y **172.17.0.3** para portainer.
+- Los puertos publicados: **83:80** para Nginx y **8000:8000** / **9443:9443** para Portainer.
+- En *Quick Actions*, accesos directos a logs, inspect, estadísticas, consola y *attach*. Los contenedores parados solo tienen logs e inspect.
+
+<a id="foto-3-docker3"></a>
+![Foto 3 Parte 3 - lista de contenedores en Portainer](img/foto3docker3.png)
+
+#### 3.1 Entrar al contenedor
+
+**Por línea de comandos:**
+
+```bash
+docker exec -it eager_wiles /bin/bash
+```
+
+```bash
+cat /etc/nginx/conf.d/default.conf
+ls /usr/share/nginx/html
+exit
+```
+
+`docker exec -it` lanza un proceso nuevo (`/bin/bash`) dentro del contenedor en marcha: `-i` mantiene abierta la entrada estándar y `-t` asigna una terminal. El prompt cambia a **`root@110d41d2beb7:/#`**: el usuario es root y el *hostname* es el ID del contenedor. Al salir con `exit` el contenedor sigue en marcha, porque solo termina el bash, no el proceso principal de Nginx.
+
+> **Nota:** al pegar todos los comandos de golpe, `docker exec -it` abrió la shell interactiva y "se comió" el resto de líneas. Los comandos que van dentro del contenedor hay que escribirlos una vez dentro.
+
+**Desde Portainer:** *Containers* → `nginx_dragos` → *Quick actions* → **>_ Console** → *Command* `/bin/bash`, *User* `root` → **Connect**.
+
+<a id="foto-4-docker3"></a>
+![Foto 4 Parte 3 - configuración de la consola en Portainer](img/foto5docker3.png)
+
+Se abre una terminal web dentro del contenedor ("Exec into container as root using command bash"), que hace exactamente lo mismo que `docker exec -it`. Con `ls /usr/share/nginx/html` se ven los dos ficheros que sirve Nginx: **`index.html`** (la página "Welcome to nginx!") y **`50x.html`** (página de error para fallos del servidor 500–504). El prompt vuelve a ser `root@110d41d2beb7`.
+
+<a id="foto-5-docker3"></a>
+![Foto 5 Parte 3 - consola del contenedor en Portainer](img/foto4docker3.png)
+
+#### 3.2 Renombrar el contenedor
+
+**Por línea de comandos** (se puede hacer con el contenedor en marcha):
+
+```bash
+docker rename eager_wiles nginx_dragos
+docker ps
+```
+
+En `docker ps` (foto 2), el contenedor `110d41d2beb7` ya aparece como **`nginx_dragos`**, con el mismo ID, sigue en `Up 13 minutes` y con los mismos puertos: renombrar no reinicia el contenedor ni cambia su configuración.
+
+**Desde Portainer:** *Containers* → clic en el contenedor → en el campo *Name*, icono del lápiz → nuevo nombre → **Rename**.
+
+#### 3.3 Detener el contenedor
+
+```bash
+docker stop nginx_dragos
+docker ps -a
+```
+
+El comando devuelve el nombre del contenedor y en `docker ps -a` aparece como **`Exited (0) Less than a second ago`** y sin puertos publicados (foto 2).
+
+**Desde Portainer:** *Containers* → marcar la casilla del contenedor → **Stop**. El estado pasa a *exited – code 0*.
+
+#### 3.4 Iniciar el contenedor
+
+```bash
+docker start nginx_dragos
+docker ps
+```
+
+Vuelve a aparecer como **`Up Less than a second`**, con el mismo ID `110d41d2beb7` y los puertos `0.0.0.0:83->80/tcp, [::]:83->80/tcp` (foto 2).
+
+**Desde Portainer:** *Containers* → marcar la casilla → **Start**. El estado vuelve a *running* (como en la foto 3).
+
+### Comandos vs Portainer: conclusión
+
+| Operación | Línea de comandos | Portainer |
+|---|---|---|
+| Ver contenedores | `docker ps -a` | Containers |
+| Entrar | `docker exec -it <c> /bin/bash` | >_ Console → Connect |
+| Renombrar | `docker rename <viejo> <nuevo>` | Lápiz junto a *Name* → Rename |
+| Detener | `docker stop <c>` | Casilla → Stop |
+| Iniciar | `docker start <c>` | Casilla → Start |
+
+Portainer **no hace nada distinto** de los comandos: se comunica con el mismo demonio a través de `/var/run/docker.sock` y llama a la misma API. Su ventaja es visual (IP, puertos y estado de todos los contenedores de un vistazo, sin recordar sintaxis). La línea de comandos es más rápida para quien la domina, se puede automatizar en scripts y no necesita un contenedor extra con acceso total al demonio.
 
 ---
 
@@ -257,3 +573,9 @@ En la captura, `docker ps` muestra el contenedor de Nginx en ejecución: ID `110
 2. Docker Docs — Install Docker Engine on Debian: <https://docs.docker.com/engine/install/debian/>
 3. Docker Docs — Docker overview: <https://docs.docker.com/get-started/docker-overview/>
 4. Docker Docs — Docker CLI reference: <https://docs.docker.com/reference/cli/docker/>
+5. Docker Hub — Imagen oficial de Nginx: <https://hub.docker.com/_/nginx>
+6. Docker Docs — Port publishing and mapping: <https://docs.docker.com/engine/network/port-publishing/>
+7. Docker Docs — docker container logs: <https://docs.docker.com/reference/cli/docker/container/logs/>
+8. Docker Docs — Volumes: <https://docs.docker.com/engine/storage/volumes/>
+9. Portainer Docs — Install Portainer CE with Docker on Linux: <https://docs.portainer.io/start/install-ce/server/docker/linux>
+10. Docker Hub — training/webapp: <https://hub.docker.com/r/training/webapp>
